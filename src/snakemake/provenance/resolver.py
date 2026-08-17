@@ -41,7 +41,7 @@ class IdentityResolver:
 
     @property
     def _force_full(self) -> bool:
-        return getattr(self.workflow.dag_settings, "full_file_identity", False)
+        return self.workflow.dag_settings.full_file_identity
 
     def _recorded_identity(self, f: "_IOFile") -> FileIdentity:
         record = self.workflow.persistence.metadata(f)

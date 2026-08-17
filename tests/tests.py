@@ -588,19 +588,30 @@ def test_empty_include():
 
 
 def test_script_python():
+    import linecache
+
     tmpdir = run(dpath("test_script_py"), cleanup=False)
-    # update timestamp of script
-    os.utime(os.path.join(tmpdir, "scripts/test_explicit_import.py"))
+    script_path = os.path.join(tmpdir, "scripts/test_explicit_import.py")
     outfile_path = os.path.join(tmpdir, "explicit_import.py.out")
     outfile_timestamp_orig = os.path.getmtime(outfile_path)
-    # won't update output without trigger CODE
+
+    # Touching a script does not change what it does, so the output it produced
+    # is still valid and the job must not rerun.
+    os.utime(script_path)
     run(
         dpath("test_script_py"),
         cleanup=False,
         tmpdir=tmpdir,
-        shellcmd="snakemake -c1 --rerun-triggers mtime",
+        shellcmd="snakemake -c1",
     )
     assert outfile_timestamp_orig == os.path.getmtime(outfile_path)
+
+    # Editing it does, so the job must rerun -- even though the edit leaves the
+    # script older than the output it invalidates.
+    with open(script_path, "a") as f:
+        f.write("\n# edited\n")
+    os.utime(script_path, (0, 0))
+    linecache.clearcache()
     run(
         dpath("test_script_py"),
         cleanup=False,
@@ -608,6 +619,19 @@ def test_script_python():
         shellcmd="snakemake -c1",
     )
     assert outfile_timestamp_orig != os.path.getmtime(outfile_path)
+
+    # Dropping the code trigger makes script edits stop counting.
+    outfile_timestamp = os.path.getmtime(outfile_path)
+    with open(script_path, "a") as f:
+        f.write("\n# edited again\n")
+    linecache.clearcache()
+    run(
+        dpath("test_script_py"),
+        cleanup=False,
+        tmpdir=tmpdir,
+        shellcmd="snakemake -c1 --rerun-triggers input params software-env",
+    )
+    assert outfile_timestamp == os.path.getmtime(outfile_path)
     shutil.rmtree(tmpdir, ignore_errors=ON_WINDOWS)
 
 

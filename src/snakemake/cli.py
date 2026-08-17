@@ -1379,9 +1379,20 @@ def get_argument_parser(profiles=None):
         metavar="SIZE",
         parse_func=parse_size_in_bytes,
         help=(
-            "Compute the checksum during DAG computation and job postprocessing "
-            "only for files that are smaller than the provided threshold (given in any valid size "
-            "unit, e.g. 1MB, which is also the default). "
+            "Identify files below this size (given in any valid size unit, e.g. 1MB, "
+            "which is also the default) by hashing them in full. Larger files are "
+            "identified by hashing a fixed number of blocks spread across them plus "
+            "their size, which costs the same regardless of how large they are."
+        ),
+    )
+    group_behavior.add_argument(
+        "--full-file-identity",
+        action="store_true",
+        help=(
+            "Identify every input by hashing it in full, regardless of size. Large "
+            "files are otherwise sampled, which cannot see a change that alters "
+            "neither the size nor any sampled block. Use this if your workflow "
+            "cannot tolerate that, at the cost of reading every input completely."
         ),
     )
     group_behavior.add_argument(
@@ -2236,6 +2247,7 @@ def args_to_api(args, parser):
                             max_inventory_wait_time=args.max_inventory_time,
                             trust_io_cache=args.trust_io_cache,
                             max_checksum_file_size=args.max_checksum_file_size,
+                            full_file_identity=args.full_file_identity,
                             strict_evaluation=args.strict_dag_evaluation,
                             print_dag_as=print_dag_as,
                         ),

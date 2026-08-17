@@ -490,28 +490,18 @@ Note that in general it is recommended to install Snakemake via `Conda <https://
 Git is messing up the modification times of my input files, what can I do?
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-When you checkout a git repository, the modification times of updated files are set to the time of the checkout.
-If you rely on these files as input **and** output files in your workflow, this can cause trouble.
-For example, Snakemake could think that a certain (git-tracked) output has to be re-executed, just because its input has been checked out a bit later.
-In such cases, it is advisable to set the file modification dates to the last commit date after an update has been pulled.
-One solution is to add the following lines to your ``.bashrc`` (or similar):
+Nothing -- this no longer affects Snakemake.
 
-.. code-block:: bash
+Checking out a git repository sets the modification times of updated files to the
+time of the checkout, which used to make Snakemake believe that git-tracked
+outputs were out of date simply because their inputs had been checked out a
+moment later. Snakemake now decides whether a job has to rerun by comparing what
+its inputs *contain* against what they contained when its outputs were produced,
+so a file whose modification time changed but whose content did not will not
+trigger anything. The same applies to ``touch``, ``rsync``, restoring from
+backup, and copying a working directory between machines.
 
-    gitmtim(){
-        local f
-        for f; do
-            touch -d @0`git log --pretty=%at -n1 -- "$f"` "$f"
-        done
-    }
-    gitmodtimes(){
-        for f in $(git ls-tree -r $(git rev-parse --abbrev-ref HEAD) --name-only); do
-            gitmtim $f
-        done
-    }
-
-(inspired by the answer `here <https://stackoverflow.com/questions/2458042/restore-files-modification-time-in-git/22638823#22638823>`__).
-You can then run ``gitmodtimes`` to update the modification times of all tracked files on the current branch to their last commit time in git; BE CAREFUL--this does not account for local changes that have not been committed.
+See :ref:`staleness <staleness>` for what does trigger a rerun.
 
 Why can't I use the ``conda`` directive with a ``run`` block?
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
