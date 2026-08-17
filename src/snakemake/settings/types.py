@@ -228,18 +228,6 @@ class DAGSettings(SettingsBase):
                 "--batch may not be combined with --forceall, because recomputed upstream "
                 "jobs in subsequent batches may render already obtained results outdated."
             )
-        if RerunTrigger.MTIME in self.rerun_triggers:
-            from snakemake.logging import logger
-
-            logger.warning(
-                "The 'mtime' rerun trigger no longer has an effect and is ignored. "
-                "Snakemake decides whether a job is out of date by comparing the "
-                "content of its inputs against what they contained when its outputs "
-                "were produced, which does not depend on modification times or on the "
-                "clocks of the machines involved. Changed input content is always a "
-                "rerun trigger; select what else counts with the remaining values of "
-                "--rerun-triggers."
-            )
 
 
 @dataclass

@@ -805,9 +805,11 @@ def get_argument_parser(profiles=None):
         parse_func=RerunTrigger.parse_choices_set,
         help="Define what triggers the rerunning of a job. By default, "
         "all triggers are used, which guarantees that results are "
-        "consistent with the workflow code and configuration. If you "
-        "rather prefer the traditional way of just considering "
-        "file modification dates, use `--rerun-trigger mtime`.",
+        "consistent with the workflow code and configuration. Changed input "
+        "content always triggers a rerun and cannot be switched off. The "
+        "'mtime' trigger is accepted for compatibility but has no effect: "
+        "Snakemake compares what inputs contain rather than when they were "
+        "modified.",
     )
     group_exec.add_argument(
         "--force",
@@ -2070,6 +2072,19 @@ def create_output_settings(args, log_handler_settings) -> OutputSettings:
 
 def args_to_api(args, parser):
     """Convert argparse args to API calls."""
+
+    if RerunTrigger.MTIME in args.rerun_triggers and "--rerun-triggers" in sys.argv:
+        # Only worth saying when the user asked for it: the default set contains
+        # every trigger, including this one.
+        from snakemake.logging import logger
+
+        logger.warning(
+            "The 'mtime' rerun trigger is ignored. Snakemake decides whether a job "
+            "is out of date by comparing what its inputs contain against what they "
+            "contained when its outputs were produced, which does not depend on "
+            "modification times or on the clocks of the machines involved. Changed "
+            "input content always triggers a rerun."
+        )
 
     # handle legacy executor names
     if args.dryrun:
