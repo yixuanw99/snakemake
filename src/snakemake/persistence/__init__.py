@@ -26,10 +26,12 @@ from sqlmodel import SQLModel, Field
 from snakemake.common.tbdstring import TBDString
 from snakemake.io import get_flag_value, is_flagged, _IOFile, IOCache
 from snakemake.settings.types import DeploymentMethod
+from snakemake.provenance.action_key import action_source
+from snakemake.provenance.identity import IDENTITY_SCHEME_VERSION
 from snakemake.logging import logger
 import snakemake.exceptions
 
-RECORD_FORMAT_VERSION = 6
+RECORD_FORMAT_VERSION = 7
 UNREPRESENTABLE = object()
 
 
@@ -52,6 +54,15 @@ class MetadataRecord(SQLModel):
     input_checksums: dict[str, Any] | None = Field(
         default_factory=dict, sa_column=Column(JSON)
     )
+    # Provenance, recorded so that staleness can be decided by comparing what
+    # produced a file against what would produce it now, rather than by
+    # comparing timestamps that different machines cannot agree on.
+    action_key: str | None = None
+    output_identity: str | None = None
+    input_identities: dict[str, Any] | None = Field(
+        default_factory=dict, sa_column=Column(JSON)
+    )
+    identity_scheme_version: int | None = None
 
     def __getitem__(self, key: str) -> Any:
         try:
@@ -477,7 +488,7 @@ class PersistenceBase(
             self.dag.workflow.exec_mode == ExecMode.DEFAULT
             or self.dag.workflow.remote_execution_settings.immediate_submit
         ):
-            code = self._code(job.rule)
+            code = self._code(job)
             input_files = self._input(job)
             log = self._log(job)
             params = self._params(job)
@@ -486,6 +497,11 @@ class PersistenceBase(
             software_stack_hash = self._software_stack_hash(job)
             fallback_time = time.time()
             job_hash_val = hash(job)
+
+            # Recorded once per job: the key describes the job, not any one of
+            # its outputs, and every output was produced by the same run.
+            action_key = await self.dag.action_keys.get(job)
+            input_identities = await self.dag.action_keys.input_identities(job)
 
             for f in job.output:
                 key = self._get_key(f)
@@ -519,6 +535,12 @@ class PersistenceBase(
                 record.software_stack_hash = software_stack_hash
                 record.container_img_url = job.container_img_url
                 record.input_checksums = checksums
+                record.action_key = action_key
+                record.input_identities = input_identities
+                record.identity_scheme_version = IDENTITY_SCHEME_VERSION
+                record.output_identity = await self.dag.identity_resolver.output_identity(
+                    f
+                )
 
                 self._write_record(key, record)
 
@@ -648,6 +670,38 @@ class PersistenceBase(
             for output_path in job.output
         )
 
+    def input_identities(self, job: Any) -> dict[str, Any] | None:
+        """Identities this job's inputs had when its outputs were produced.
+
+        Returns None when no output has a usable record, which means we have no
+        provenance for this job rather than that its inputs were empty.
+
+        Every output of a job is written by the same run, so their records
+        should agree. If they disagree -- because outputs were produced by
+        different runs, or one was cleaned up -- the safe reading is that we
+        cannot vouch for any of it, so an empty mapping is returned and every
+        input counts as changed.
+        """
+        recorded = [
+            m.input_identities
+            for output_path in job.output
+            if (m := self.metadata(output_path)) is not None
+            and m.record_format_version >= 7
+        ]
+        if not recorded:
+            return None
+        first = recorded[0] or {}
+        if any((other or {}) != first for other in recorded[1:]):
+            return {}
+        return first
+
+    def action_keys(self, job: Any) -> set[Any]:
+        """The action keys recorded for this job's outputs."""
+        return set(
+            (m.action_key if (m := self.metadata(output_path)) else None)
+            for output_path in job.output
+        )
+
     def code_changed(self, job: Any, file=None) -> Any:
         return _bool_or_gen(self._code_changed, job, file=file)
 
@@ -662,7 +716,7 @@ class PersistenceBase(
         if fmt_version is None or fmt_version < 3:
             return False
         recorded = self.code(file)
-        return recorded is not None and recorded != self._code(job.rule)
+        return recorded is not None and recorded != self._code(job)
 
     def _input_changed(self, job, file=None) -> bool:
         fmt_version = self.record_format_version(file)
@@ -702,15 +756,14 @@ class PersistenceBase(
                 )
         return changes
 
-    @lru_cache()
-    def _code(self, rule) -> str | None:
-        # Scripts and notebooks are triggered by changes in the script mtime.
-        # Changes to python and shell rules are triggered by changes in the plain text.
-        if rule.shellcmd is not None:
-            return rule.shellcmd
-        if rule.run_func_src is not None:
-            return rule.run_func_src
-        return None
+    def _code(self, job) -> str | None:
+        """The code the job runs, as text.
+
+        Scripts, notebooks and wrappers contribute their source rather than
+        their path, so that editing one is what marks the output stale and
+        merely touching one is not.
+        """
+        return action_source(job) or None
 
     @lru_cache()
     def _conda_env(self, job) -> str | None:

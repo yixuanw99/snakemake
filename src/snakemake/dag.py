@@ -85,6 +85,9 @@ from snakemake.jobs import (
     Reason,
 )
 from snakemake.settings.types import SharedFSUsage
+from snakemake.provenance.action_key import ActionKeyMap
+from snakemake.provenance.identity import FileIdentity
+from snakemake.provenance.resolver import IdentityResolver
 from snakemake.logging import logger
 from snakemake.output_index import OutputIndex
 from snakemake.sourcecache import LocalSourceFile, SourceFile
@@ -172,6 +175,11 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
         self._jobs_with_finished_queue_input = set()
         self._storage_input_jobs = defaultdict(list)
         self.max_checksum_file_size = self.workflow.dag_settings.max_checksum_file_size
+        self.identity_resolver = IdentityResolver(workflow)
+        self.action_keys = ActionKeyMap(
+            self.identity_resolver,
+            rerun_triggers=self.workflow.dag_settings.rerun_triggers,
+        )
         self._checked_jobs = set()
         self._checked_needrun_jobs = set()
         self._seen_outputs: Dict[str, Union[Job, GroupJob]] = dict()
@@ -844,8 +852,15 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
     async def check_output_mtime(
         self, job: Job, expanded_output: List[_IOFile]
     ) -> None:
-        # Check whether all output files are newer than the newest input file.
-        # This catches problems with non-sychronous clocks in distributed execution.
+        """Report clock skew between the machines that wrote this job's files.
+
+        An output stamped earlier than the input it was built from means the two
+        timestamps came from clocks that disagree. That is worth telling the user
+        about, because it will confuse anything else that reads these
+        timestamps -- but it no longer affects Snakemake itself, which decides
+        staleness by comparing content identities rather than by ordering
+        timestamps. So this is a diagnostic, not a failure.
+        """
         existing_input = [
             ((await f.mtime_uncached(skip_storage=True)).local(), f)
             for f in job.input
@@ -861,16 +876,16 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
                     await output_path.mtime_uncached(skip_storage=True)
                 ).local()
                 if output_mtime < newest_input_mtime:
-                    raise WorkflowError(
-                        f"Output {output_path} has older modification time "
+                    logger.warning(
+                        f"Output {output_path} has an older modification time "
                         f"({datetime.datetime.fromtimestamp(output_mtime)}) "
-                        f"than input {newest_input_path} "
-                        f"({datetime.datetime.fromtimestamp(newest_input_mtime)}). "
-                        "This could indicate a clock skew problem in your network "
-                        "and would trigger a rerun of this job in the next "
-                        "execution and should therefore be fixed on system level. "
-                        f"System time: {datetime.datetime.now()}",
-                        rule=job.rule,
+                        f"than its input {newest_input_path} "
+                        f"({datetime.datetime.fromtimestamp(newest_input_mtime)}), "
+                        f"although it was just written (system time: "
+                        f"{datetime.datetime.now()}). The clocks of the machines "
+                        "or storage systems involved disagree by at least "
+                        f"{newest_input_mtime - output_mtime:.3f}s. Snakemake is "
+                        "unaffected, but you may want to fix this at system level."
                     )
 
     def unshadow_output(self, job, only_log=False, keep_shadow_dir=False):
@@ -1401,48 +1416,27 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
             # Concurrently collect mtimes of all existing files.
             await self.workflow.iocache.mtime_inventory(self.jobs)
 
-        output_mintime = dict()
+        async def changed_input(job):
+            """Yield inputs whose content differs from what the outputs were built from.
 
-        async def update_output_mintime(job):
-            try:
-                return output_mintime[job]
-            except KeyError:
-                for job_ in chain([job], self.depending[job]):
-                    try:
-                        t = output_mintime[job_]
-                    except KeyError:
-                        t = await job_.output_mintime
-                    if t is not None:
-                        output_mintime[job] = t
-                        return
-                output_mintime[job] = None
-
-        is_same_checksum_cache = dict()
-
-        async def is_same_checksum(f: _IOFile, job: Job):
-            try:
-                return is_same_checksum_cache[(f, job)]
-            except KeyError:
-                if not await f.is_checksum_eligible(self.max_checksum_file_size):
-                    # no chance to compute checksum, cannot be assumed the same
-                    is_same = False
-                else:
-                    # obtain the set of input checksums for the given file for all
-                    # output files of the job
-                    checksums = self.workflow.persistence.input_checksums(job, f)
-                    if len(checksums) > 1:
-                        # more than one checksum recorded, cannot be all the same
-                        is_same = False
-                    elif not checksums:
-                        # no checksums recorded, we cannot assume them to be the same
-                        is_same = False
-                    else:
-                        is_same = await f.is_same_checksum(
-                            checksums.pop(), self.max_checksum_file_size
-                        )
-
-                is_same_checksum_cache[(f, job)] = is_same
-                return is_same
+            The recorded identities come from the run that produced this job's
+            outputs. An input with no recorded identity is one we have never seen
+            this job consume, and an input we cannot identify now is one we cannot
+            vouch for -- both count as changed, so uncertainty always errs towards
+            rerunning rather than towards silently reusing stale output.
+            """
+            recorded = self.workflow.persistence.input_identities(job)
+            if recorded is None:
+                # No provenance at all; handled by the no_metadata reason below,
+                # which reports it more precisely than "every input changed".
+                return
+            for f in job.input:
+                if f.is_ancient:
+                    continue
+                previous = FileIdentity.deserialize(recorded.get(str(f)))
+                current = await self.identity_resolver.identity(f)
+                if previous != current:
+                    yield f
 
         def is_forced(job):
             return (
@@ -1497,7 +1491,6 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
                         [f async for f in job.missing_output(files)]
                     )
             if not reason:
-                output_mintime_ = output_mintime.get(job)
                 reason.updated_input.clear()
                 # Skip this check if the job depends on a checkpoint target, as it will be
                 # reevaluated in a second pass after the checkpoint output has been determined.
@@ -1506,19 +1499,15 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
                 depends_on_checkpoint_target = any(
                     f.flags.get("checkpoint_target") for f in job.input
                 )
-                if output_mintime_ and not depends_on_checkpoint_target:
-                    # Input is updated if it is newer than the oldest output file
-                    # and does not have the same checksum as the one previously recorded.
-                    async def updated_input():
-                        for f in job.input:
-                            if (
-                                await f.exists()
-                                and await f.is_newer(output_mintime_)
-                                and not await is_same_checksum(f, job)
-                            ):
-                                yield f
-
-                    reason.updated_input.update([f async for f in updated_input()])
+                if not depends_on_checkpoint_target:
+                    # An input counts as updated when what it contains now differs
+                    # from what it contained when these outputs were produced. That
+                    # is a comparison of identities, so it holds regardless of which
+                    # machine or storage service stamped either file, and regardless
+                    # of whether their clocks agree.
+                    reason.updated_input.update(
+                        [f async for f in changed_input(job)]
+                    )
                 if not reason.updated_input:
                     reason.unfinished_queue_input = job.has_unfinished_queue_input()
                     if not reason.unfinished_queue_input:
@@ -1530,15 +1519,7 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
                             # for determining any other changes than file modification dates, as it will
                             # change after evaluating the input function of the job in the second pass.
 
-                            if RerunTrigger.CODE in self.workflow.rerun_triggers:
-                                # Always check script/notebook mtime unless CODE trigger is disabled.
-                                # Short-circuit on first older output to avoid building a list.
-                                reason.code_changed = False
-                                async for (
-                                    _
-                                ) in job.outputs_older_than_script_or_notebook():
-                                    reason.code_changed = True
-                                    break
+                            reason.code_changed = False
                             if not self.workflow.persistence.has_metadata(job):
                                 reason.no_metadata = True
                             elif self.workflow.persistence.has_outdated_metadata(job):
@@ -1600,16 +1581,6 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
                     self.reason(job).forced = True
                     _needrun.add(job)
         else:
-            # Update the output mintime of all jobs.
-            # We traverse them in BFS (level order) starting from target jobs.
-            # Then, we check output mintime of job itself and all direct descendants,
-            # which have already been visited in the level before.
-            # This way, we achieve a linear runtime.
-            async with asyncio.TaskGroup() as tg:
-                for level in reversed(candidates):
-                    for job in level:
-                        tg.create_task(update_output_mintime(job))
-
             # Update prior reason for all candidate jobs
             # Move from the first level to the last of the toposorted candidates.
             # If a job is needrun, mask all downstream jobs, they will below
@@ -3342,14 +3313,9 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
             if not job.is_group() and (include_needrun or not self.needrun(job))
             else []
         )
-        changed = list(chain(*map(is_changed, self.jobs)))
-        if change_type == ChangeType.CODE:
-            for job in self.jobs:
-                if not job.is_group() and (include_needrun or not self.needrun(job)):
-                    changed.extend(
-                        [f async for f in job.outputs_older_than_script_or_notebook()]
-                    )
-        return changed
+        # Script and notebook changes are detected from the recorded source of
+        # the code, so they need no separate pass over modification times.
+        return list(chain(*map(is_changed, self.jobs)))
 
     def get_sources(self):
         files = set()

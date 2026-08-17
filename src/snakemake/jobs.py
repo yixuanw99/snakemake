@@ -82,11 +82,6 @@ def jobfiles(jobs, type):
     return chain(*map(attrgetter(type), jobs))
 
 
-@functools.lru_cache
-def get_script_mtime(path: str) -> float:
-    return os.lstat(path).st_mtime
-
-
 class AbstractJob(JobExecutorInterface, JobSchedulerInterface):
     @abstractmethod
     def reset_params_and_resources(self): ...
@@ -401,23 +396,6 @@ class Job(
         self.rule.expand_benchmark(self.wildcards_dict)
         self.rule.expand_log(self.wildcards_dict)
 
-    async def outputs_older_than_script_or_notebook(self):
-        """return output that's older than script, i.e. script has changed"""
-        path = self.rule.script or self.rule.notebook
-        if not path:
-            return
-
-        path: SourceFile = self._path_to_source_file(path)
-
-        if isinstance(path, LocalSourceFile):
-            path = path.get_path_or_uri(secret_free=True)
-            if os.path.exists(path):
-                script_mtime = get_script_mtime(path)
-                for f in self.output:
-                    if await f.exists() and not await f.is_newer(script_mtime):
-                        yield f
-        # TODO also handle remote file case here.
-
     def get_target_spec(self):
         return [TargetSpec(self.rule.name, self.wildcards_dict)]
 
@@ -693,34 +671,6 @@ class Job(
         # after shadowing.
         f_.clone_flags(f, skip_storage_object=True)
         return f_
-
-    @property
-    async def output_mintime(self):
-        """Return oldest output file."""
-
-        async def get_mtime(f):
-            if await f.exists():
-                mtime = await f.mtime()
-                return mtime.local_or_storage()
-            else:
-                return None
-
-        async with asyncio.TaskGroup() as tg:
-            tasks = [tg.create_task(get_mtime(f)) for f in self.output]
-        mintimes = list(
-            filter(lambda res: res is not None, (task.result() for task in tasks))
-        )
-
-        mintime = min(mintimes) if mintimes else None
-
-        if self.benchmark and await self.benchmark.exists():
-            mintime_benchmark = (await self.benchmark.mtime()).local_or_storage()
-            if mintime is not None:
-                return min(mintime, mintime_benchmark)
-            else:
-                return mintime_benchmark
-
-        return mintime
 
     async def missing_output(self, requested):
         async def handle_file(f):
