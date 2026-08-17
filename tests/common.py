@@ -348,8 +348,12 @@ def run(
 
     if set_pythonpath:
         # Enforce current workdir (the snakemake source dir) to also be in PYTHONPATH
-        # when subprocesses are invoked in the tempdir defined below.
-        os.environ["PYTHONPATH"] = os.getcwd()
+        # when subprocesses are invoked in the tempdir defined below. tests/plugins
+        # comes along so that jobs Snakemake spawns as separate processes can import
+        # the test-only plugins by name, the way an installed plugin would be found.
+        os.environ["PYTHONPATH"] = os.pathsep.join(
+            [os.getcwd(), str(Path(__file__).parent / "plugins")]
+        )
     elif "PYTHONPATH" in os.environ:
         del os.environ["PYTHONPATH"]
 

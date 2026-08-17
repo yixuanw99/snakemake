@@ -75,3 +75,43 @@ def s3_storage():
     )
     with suppress(Exception):
         s3c.Bucket(bucket).delete()
+
+
+@pytest.fixture
+def skewfs():
+    """Make the test storage backend importable by name, here and in subprocesses.
+
+    Cluster execution spawns jobs as separate processes, which cannot see a
+    backend registered in this one. Putting the package on the path lets the
+    normal plugin discovery find it everywhere, and its settings are passed
+    through the environment for the same reason.
+    """
+    import sys
+    from contextlib import contextmanager
+    from pathlib import Path
+
+    from snakemake_interface_storage_plugins.registry import StoragePluginRegistry
+
+    plugins_dir = str(Path(__file__).parent / "plugins")
+    if plugins_dir not in sys.path:
+        sys.path.insert(0, plugins_dir)
+    StoragePluginRegistry().collect_plugins()
+
+    @contextmanager
+    def configure(**settings):
+        previous = {}
+        for key, value in settings.items():
+            name = f"SNAKEMAKE_SKEWFS_{key.upper()}"
+            previous[name] = os.environ.get(name)
+            os.environ[name] = str(value)
+        try:
+            yield
+        finally:
+            for name, value in previous.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+
+    yield configure
+    StoragePluginRegistry().plugins.pop("skewfs", None)
