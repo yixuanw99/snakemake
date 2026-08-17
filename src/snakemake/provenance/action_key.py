@@ -25,6 +25,8 @@ from typing import TYPE_CHECKING, Optional
 from snakemake import script, wrapper
 from snakemake.settings.types import DeploymentMethod, RerunTrigger
 
+from snakemake.provenance.resolver import identity_key
+
 if TYPE_CHECKING:
     from snakemake.jobs import Job
     from snakemake.provenance.resolver import IdentityResolver
@@ -127,7 +129,7 @@ class ActionKeyMap:
         files = [f for f in job.input if not f.is_ancient]
         identities = await asyncio.gather(*(self.resolver.identity(f) for f in files))
         return {
-            str(f): identity.serialize()
+            identity_key(f): identity.serialize()
             for f, identity in zip(files, identities)
             if identity.is_known
         }
@@ -159,7 +161,9 @@ class ActionKeyMap:
             identities = await self.input_identities(job)
             # An input we cannot identify must not silently look unchanged.
             unknown = sum(
-                1 for f in job.input if not f.is_ancient and str(f) not in identities
+                1
+                for f in job.input
+                if not f.is_ancient and identity_key(f) not in identities
             )
             h.update(f"unknown:{unknown}".encode())
             for path in sorted(identities):

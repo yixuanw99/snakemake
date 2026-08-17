@@ -21,6 +21,24 @@ if TYPE_CHECKING:
     from snakemake.io import _IOFile
 
 
+def identity_key(f: "_IOFile") -> str:
+    """A name for a file that stays the same between runs.
+
+    Storage files are named by their query rather than by wherever they happen
+    to have been retrieved to, and files pulled through the source cache by the
+    path they actually came from -- the cache puts each run's copy under a fresh
+    temporary directory, so the cache path is different every time and would
+    make every recorded identity unfindable on the next run.
+    """
+    from snakemake.io import get_flag_value, is_flagged
+
+    if f.is_storage:
+        return str(f.storage_object.query)
+    if is_flagged(f, "sourcecache_entry"):
+        return str(get_flag_value(f, "sourcecache_entry"))
+    return str(f)
+
+
 class IdentityResolver:
     """Answers "what is this file, right now?" without consulting a clock.
 

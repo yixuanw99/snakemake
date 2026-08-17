@@ -87,7 +87,7 @@ from snakemake.jobs import (
 from snakemake.settings.types import SharedFSUsage
 from snakemake.provenance.action_key import ActionKeyMap
 from snakemake.provenance.identity import FileIdentity
-from snakemake.provenance.resolver import IdentityResolver
+from snakemake.provenance.resolver import IdentityResolver, identity_key
 from snakemake.logging import logger
 from snakemake.output_index import OutputIndex
 from snakemake.sourcecache import LocalSourceFile, SourceFile
@@ -1434,7 +1434,7 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
             for f in job.input:
                 if f.is_ancient:
                     continue
-                previous = FileIdentity.deserialize(recorded.get(str(f)))
+                previous = FileIdentity.deserialize(recorded.get(identity_key(f)))
                 current = await self.identity_resolver.identity(f)
                 if previous != current:
                     yield f
