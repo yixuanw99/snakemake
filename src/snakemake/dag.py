@@ -1427,9 +1427,10 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
             """
             recorded = self.workflow.persistence.input_identities(job)
             if recorded is None:
-                # No provenance at all; handled by the no_metadata reason below,
-                # which reports it more precisely than "every input changed".
-                return
+                # Outputs exist but nothing records what produced them, so there
+                # is nothing to vouch for them with. Treat every input as
+                # changed rather than assume the outputs are still valid.
+                recorded = {}
             for f in job.input:
                 if f.is_ancient:
                     continue

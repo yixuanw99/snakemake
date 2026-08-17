@@ -140,8 +140,34 @@ class TestLocalIdentity:
             tmp_path / "nope", max_full_hash_size=SMALL
         ).is_known
 
-    def test_directory_is_unknown(self, tmp_path):
-        assert not compute_local_identity(tmp_path, max_full_hash_size=SMALL).is_known
+    def test_directory_is_identified_by_what_it_contains(self, tmp_path):
+        """A directory has no bytes of its own, but it is still identifiable.
+
+        Without this a workflow consuming a ``directory()`` would find its input
+        unidentifiable and rerun on every invocation.
+        """
+        d = tmp_path / "d"
+        d.mkdir()
+        _write(d / "f1", b"one")
+        before = compute_local_identity(d, max_full_hash_size=SMALL)
+        assert before.is_known
+
+        # Stable across repeated reads, and unaffected by touching.
+        os.utime(d)
+        assert compute_local_identity(d, max_full_hash_size=SMALL) == before
+
+        # Sensitive to what is inside it.
+        _write(d / "f2", b"two")
+        assert compute_local_identity(d, max_full_hash_size=SMALL) != before
+
+    def test_directory_identity_ignores_the_snakemake_timestamp(self, tmp_path):
+        """Snakemake's own marker file must not put the clock back in the loop."""
+        d = tmp_path / "d"
+        d.mkdir()
+        _write(d / "f1", b"one")
+        before = compute_local_identity(d, max_full_hash_size=SMALL)
+        _write(d / ".snakemake_timestamp", b"")
+        assert compute_local_identity(d, max_full_hash_size=SMALL) == before
 
     def test_touching_does_not_change_identity(self, tmp_path):
         a = _write(tmp_path / "a", b"content")

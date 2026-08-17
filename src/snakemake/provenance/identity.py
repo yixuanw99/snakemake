@@ -166,20 +166,54 @@ def compute_full_hash(path: os.PathLike | str) -> str:
     return h.hexdigest()
 
 
+def compute_directory_identity(
+    path: os.PathLike | str,
+    max_full_hash_size: int,
+    force_full: bool = False,
+) -> FileIdentity:
+    """Identify a directory from the files it contains.
+
+    A directory has no bytes of its own, so its identity combines the identity
+    of everything below it with the relative paths those files sit at. Adding,
+    removing, renaming or editing a file therefore changes it, while touching
+    the directory does not.
+
+    ``.snakemake_timestamp`` is excluded: it is Snakemake's own marker for when
+    the directory was produced, and including it would make a directory's
+    identity depend on a clock again.
+    """
+    root = Path(path)
+    h = hashlib.sha256()
+    try:
+        entries = sorted(p for p in root.rglob("*") if p.is_file())
+    except OSError:
+        return UNKNOWN
+    for entry in entries:
+        if entry.name == ".snakemake_timestamp":
+            continue
+        member = compute_local_identity(entry, max_full_hash_size, force_full)
+        if not member.is_known:
+            return UNKNOWN
+        h.update(str(entry.relative_to(root)).encode())
+        h.update(member.serialize().encode())
+    return FileIdentity(IdentityKind.CONTENT, f"dir:{_ALGORITHM}:{h.hexdigest()}")
+
+
 def compute_local_identity(
     path: os.PathLike | str,
     max_full_hash_size: int,
     force_full: bool = False,
 ) -> FileIdentity:
-    """Identify a local file, hashing it fully only when it is small enough."""
+    """Identify a local file or directory from its content."""
     p = Path(path)
     try:
         stat = p.stat()
     except OSError:
         return UNKNOWN
+    if p.is_dir():
+        return compute_directory_identity(p, max_full_hash_size, force_full)
     if not p.is_file():
-        # Directories carry their state in the files below them, which the
-        # workflow refers to individually; there is nothing to hash here.
+        # Sockets, FIFOs and devices have no content that can be read twice.
         return UNKNOWN
     size = stat.st_size
     if force_full or size <= max_full_hash_size:
