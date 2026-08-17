@@ -1,0 +1,27 @@
+# One DAG spanning two storage backends whose clocks contradict each other.
+#
+# No single clock can order these files: skewahead reports timestamps well ahead
+# of this host, skewbehind well behind it. Anchoring every output to the clock of
+# the machine running Snakemake cannot fix this, because neither backend's
+# timestamps are under that machine's control.
+
+
+rule all:
+    input:
+        storage.skewbehind("store_b/b.txt"),
+
+
+rule a:
+    output:
+        storage.skewahead("store_a/a.txt"),
+    shell:
+        "echo a > {output}"
+
+
+rule b:
+    input:
+        storage.skewahead("store_a/a.txt"),
+    output:
+        storage.skewbehind("store_b/b.txt"),
+    shell:
+        "cat {input} > {output}"

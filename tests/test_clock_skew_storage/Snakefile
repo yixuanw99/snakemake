@@ -1,0 +1,27 @@
+# A two-step chain over a storage backend whose clock differs from this host's.
+#
+# After rule a runs, Snakemake uploads a.txt and restamps the local copy with the
+# *storage* mtime. Rule b then produces b.txt stamped with the local clock, so if
+# the storage clock runs ahead, b's output looks older than its input even though
+# it was demonstrably written afterwards. That is snakemake/snakemake#3261.
+
+
+rule all:
+    input:
+        "b.txt",
+
+
+rule a:
+    output:
+        "a.txt",
+    shell:
+        "echo a > {output}"
+
+
+rule b:
+    input:
+        "a.txt",
+    output:
+        "b.txt",
+    shell:
+        "cat {input} > {output}"
