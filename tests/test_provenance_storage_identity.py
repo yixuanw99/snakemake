@@ -57,7 +57,9 @@ class TestSensitivity:
             _storage_object(tmp_path, "a.txt", contents=b"one", identity_mode=mode)
         )
         after = _resolve(
-            _storage_object(tmp_path, "a.txt", contents=b"two-longer", identity_mode=mode)
+            _storage_object(
+                tmp_path, "a.txt", contents=b"two-longer", identity_mode=mode
+            )
         )
         assert before != after
 

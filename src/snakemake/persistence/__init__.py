@@ -538,8 +538,8 @@ class PersistenceBase(
                 record.action_key = action_key
                 record.input_identities = input_identities
                 record.identity_scheme_version = IDENTITY_SCHEME_VERSION
-                record.output_identity = await self.dag.identity_resolver.output_identity(
-                    f
+                record.output_identity = (
+                    await self.dag.identity_resolver.output_identity(f)
                 )
 
                 self._write_record(key, record)

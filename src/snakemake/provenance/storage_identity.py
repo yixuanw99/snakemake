@@ -71,7 +71,9 @@ class StorageObjectIdentity(StorageObjectRead):
 
 def _scheme(storage_object) -> str:
     provider = getattr(storage_object, "provider", None)
-    return type(provider).__module__.removeprefix("snakemake_storage_plugin_") or "storage"
+    return (
+        type(provider).__module__.removeprefix("snakemake_storage_plugin_") or "storage"
+    )
 
 
 async def _native_token(storage_object) -> Optional[str]:

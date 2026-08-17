@@ -117,6 +117,10 @@ class TestTempFiles:
 
 
 @skip_on_windows
+@pytest.mark.skipif(
+    shutil.which("snakemake") is None,
+    reason="submitted jobs invoke the snakemake command, which is not on PATH",
+)
 class TestClusterExecution:
     """Jobs submitted through a scheduler, without a shared filesystem.
 

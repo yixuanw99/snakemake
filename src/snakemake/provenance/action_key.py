@@ -125,9 +125,7 @@ class ActionKeyMap:
     async def input_identities(self, job: "Job") -> dict[str, str]:
         """Identity of every input, keyed by path, for recording and comparison."""
         files = [f for f in job.input if not f.is_ancient]
-        identities = await asyncio.gather(
-            *(self.resolver.identity(f) for f in files)
-        )
+        identities = await asyncio.gather(*(self.resolver.identity(f) for f in files))
         return {
             str(f): identity.serialize()
             for f, identity in zip(files, identities)

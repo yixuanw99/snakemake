@@ -1505,9 +1505,7 @@ class DAG(DAGExecutorInterface, DAGReportInterface, DAGSchedulerInterface):
                     # is a comparison of identities, so it holds regardless of which
                     # machine or storage service stamped either file, and regardless
                     # of whether their clocks agree.
-                    reason.updated_input.update(
-                        [f async for f in changed_input(job)]
-                    )
+                    reason.updated_input.update([f async for f in changed_input(job)])
                 if not reason.updated_input:
                     reason.unfinished_queue_input = job.has_unfinished_queue_input()
                     if not reason.unfinished_queue_input:
